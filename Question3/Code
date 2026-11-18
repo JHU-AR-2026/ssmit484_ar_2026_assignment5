@@ -1,0 +1,236 @@
+export const createScene = async function () {
+    // === Babylon.js XR + GLB Loader + Animation Panel ===
+
+    const canvas = document.getElementById("renderCanvas");
+    const engine = new BABYLON.Engine(canvas, true);
+    const scene = new BABYLON.Scene(engine);
+
+    // Lighting
+    const light = new BABYLON.HemisphericLight("light", new BABYLON.Vector3(0, 1, 0), scene);
+    const ground = BABYLON.MeshBuilder.CreateGround("ground", { width: 10, height: 10 }, scene);
+
+    // Camera
+    scene.createDefaultCamera(true, false, true);
+    var camera = new BABYLON.ArcRotateCamera("camera", 0, 1, 10, BABYLON.Vector3.Zero(), scene);
+    camera.attachControl(canvas, true);
+
+    // Enable WebXR
+    const xrHelperPromise = scene.createDefaultXRExperienceAsync({
+        uiOptions: { sessionMode: "immersive-ar" },
+        optionalFeatures: true
+    });
+
+    // === GUI 3D Manager ===
+    const manager = new BABYLON.GUI.GUI3DManager(scene);
+    const panel3D = new BABYLON.GUI.StackPanel3D();
+    panel3D.margin = 0.03;
+    manager.addControl(panel3D);
+    panel3D.position = new BABYLON.Vector3(0, 1.5, 1.5);
+
+    function create3DButton(text, onClick) {
+        const button = new BABYLON.GUI.HolographicButton("btn_" + text);
+        button.text = text;
+        // if (button.mesh)
+            
+        button.onPointerUpObservable.add(onClick);
+        panel3D.addControl(button);
+        // button.mesh.rotation.y = 3.14;
+        return button;
+    }
+
+    // === File input for GLB ===
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".glb,.gltf";
+    input.multiple = true;
+    input.style.display = "none";
+    document.body.appendChild(input);
+
+    // Load button (3D XR compatible)
+    create3DButton("📂 Load GLB/GLTF", () => input.click());
+
+    // Track animation groups
+    
+    // Track models and their animations
+    let animGroups = [];
+    let currentModelRoot = null;
+    let models = [];
+    let actions = {};
+
+    // Play an animation and display its model
+    function playAction(name) {
+        const action = actions[name];
+        if (!action) return;
+
+        animGroups.forEach(a => a.stop());
+
+        // Only show the model with the selected animation
+        models.forEach(model => {
+            model.root.setEnabled(model.root === action.root);
+        });
+
+        action.animation.reset();
+        action.animation.start(true);
+    }
+
+    // Handle model loading
+    input.addEventListener("change", async (event) => {
+        const files = Array.from(event.target.files);
+        if (files.length !== 2) {
+            alert("Please select both GLB files.");
+            return;
+        }
+
+        // Clear previously loaded models
+        animGroups.forEach(a => a.dispose());
+        models.forEach(model => model.root.dispose());
+
+        if (currentModelRoot) currentModelRoot.dispose();
+
+        animGroups = [];
+        models = [];
+        actions = {};
+
+        try {
+            // Shared parent so both models move together
+            currentModelRoot = new BABYLON.TransformNode(
+                "PenguinRoot", scene
+            );
+            currentModelRoot.scaling.setAll(0.2);
+            currentModelRoot.position.y = 1.25;
+
+            for (const file of files) {
+                const result = await BABYLON.SceneLoader.ImportMeshAsync(
+                    "", "file:", file, scene
+                );
+
+                const root = result.meshes[0];
+                root.parent = currentModelRoot;
+
+                models.push({ root });
+                animGroups.push(...result.animationGroups);
+
+                // Find the animations in each GLB
+                result.animationGroups.forEach(a => {
+                    a.stop();
+                    a.reset();
+
+                    const name = a.name.toLowerCase();
+
+                    if (name.includes("happy") || name.includes("smil")) {
+                        actions.happy = { root, animation: a };
+                    }
+
+                    if (name.includes("shock")) {
+                        actions.shocked = { root, animation: a };
+                    }
+
+                    if (name.includes("walk")) {
+                        actions.walking = { root, animation: a };
+                    }
+                });
+
+                root.setEnabled(false);
+            }
+
+            // Show the facial model initially
+            if (actions.happy) {
+                actions.happy.root.setEnabled(true);
+            } else {
+                models[0].root.setEnabled(true);
+            }
+
+            // Remove previous animation buttons
+            while (panel3D.children.length > 1) {
+                panel3D.removeControl(panel3D.children[1]);
+            }
+
+            // Create individual animation buttons
+            create3DButton("Happy", () => playAction("happy"));
+            create3DButton("Shocked", () => playAction("shocked"));
+            create3DButton("Walking", () => playAction("walking"));
+
+        } catch (err) {
+            console.error("Error loading model:", err);
+        }
+    });
+
+    const xr = await scene.createDefaultXRExperienceAsync({
+        uiOptions: {sessionMode: 'immersive-ar'},
+        optionalFeatures: true,
+        disableTeleportation: true,
+    });
+
+    xr.baseExperience.onInitialXRPoseSetObservable.add((xrCamera) => {
+        // Set the user's initial height to 2 units, relative to the reference space.
+        xrCamera.position.z = -2;
+    });
+
+    // New Code
+    xr.baseExperience.camera.inputs.clear();
+
+    
+    var rightController = null;
+
+    xr.input.onControllerAddedObservable.add(ctrl => {
+        if (ctrl.inputSource && ctrl.inputSource.handedness === "right") {
+            rightController = ctrl;
+        }
+
+        // Set up the animation buttons
+        ctrl.onMotionControllerInitObservable.add(motionController => {
+
+            function bindButton(buttonName, actionName) {
+                const button = motionController.getComponent(buttonName);
+
+                if (button) {
+                    button.onButtonStateChangedObservable.add(component => {
+                        if (component.changes.pressed && component.pressed) {
+                            playAction(actionName);
+                        }
+                    });
+                }
+            }
+
+            if (ctrl.inputSource.handedness === "right") {
+                bindButton("a-button", "happy");
+                bindButton("b-button", "shocked");
+            }
+
+            if (ctrl.inputSource.handedness === "left") {
+                bindButton("x-button", "walking");
+            }
+        });
+    });
+
+    xr.input.onControllerRemovedObservable.add(ctrl => {
+        if (rightController && ctrl.uniqueId === rightController.uniqueId) {
+            rightController = null;
+        }
+    });
+
+    var speed = 0.03;
+    var deadZone = 0.02;
+    scene.onBeforeRenderObservable.add(() => {
+        if (!rightController || !rightController.inputSource) return;
+        var gamePad = rightController.inputSource.gamepad;
+        if (!gamePad) return;
+
+        // Move anim model in plane
+        if (currentModelRoot) {
+            var axisX = gamePad.axes[2] ?? gamePad.axes[0] ?? 0;
+            var axisY = gamePad.axes[3] ?? gamePad.axes[1] ?? 0;
+            if (Math.abs(axisX) > deadZone || Math.abs(axisY) > deadZone) {
+                var lookVec = scene.activeCamera.getForwardRay().direction.clone();
+                lookVec.y = 0; lookVec.normalize();
+                var move = lookVec.scale(axisX * speed).add(lookVec.scale(axisY * speed));
+                currentModelRoot.position.addInPlace(move);
+            }
+        }
+    });
+
+    engine.runRenderLoop(() => scene.render());
+    window.addEventListener("resize", () => engine.resize());
+
+    return scene;
+};
